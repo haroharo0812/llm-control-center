@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\LlmControl.Core\LlmControl.Core.csproj" />
@@ -9,6 +9,8 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <AssemblyTitle>LLM コントロールセンター</AssemblyTitle>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
