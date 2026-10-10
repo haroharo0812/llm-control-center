@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LlmControl.App/LlmControl.App.csproj" />
+    <Project Path="src/LlmControl.Core/LlmControl.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LlmControl.Tests/LlmControl.Tests.csproj" />
+  </Folder>
+</Solution>
