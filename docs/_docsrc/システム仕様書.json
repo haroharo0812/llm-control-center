@@ -1,0 +1,1650 @@
+{
+ "system": "LLM コントロールセンター",
+ "doc": "システム仕様書",
+ "subtitle": "ローカル LLM (LM Studio) と Claude を、入力検査→経路決定→パラメーター調整→予算→再試行→出力検査→監査ログの規則で一元制御する WinForms アプリ",
+ "out": "../システム仕様書.pdf",
+ "cover": [
+  [
+   "版数",
+   "第 1.0 版"
+  ],
+  [
+   "発行日",
+   "2026-10-25"
+  ],
+  [
+   "対象",
+   "LLM コントロールセンター (LlmControl.App / LlmControl.Core、.NET 10。csproj に版数の指定なし)"
+  ],
+  [
+   "動作環境",
+   "Windows 11 / .NET 10 Desktop Runtime。任意で LM Studio (lms CLI)・Anthropic API キー"
+  ]
+ ],
+ "history": [
+  [
+   "第 1.0 版",
+   "2026-10-25",
+   "初版"
+  ]
+ ],
+ "chapters": [
+  {
+   "title": "システム概要",
+   "sections": [
+    {
+     "title": "目的",
+     "blocks": [
+      {
+       "p": "複数の LLM (ローカルの LM Studio とクラウドの Claude) を、送信内容・送り先・パラメーター・費用・失敗時の扱いを規則として一元的に制御し、その判断を監査可能な形で記録することを目的とする。"
+      }
+     ]
+    },
+    {
+     "title": "対象業務と利用者",
+     "blocks": [
+      {
+       "ul": [
+        "対象業務: LLM への問い合わせ、ローカルモデルの運用 (読み込み・解放)、モデル・パラメーターの比較、利用状況と費用の監査。",
+        "利用者: 本アプリを操作する個人 (利用者の区別・認証は無い)。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "範囲",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "区分",
+         "内容"
+        ],
+        "widths": [
+         "25mm",
+         ""
+        ],
+        "rows": [
+         [
+          "範囲内",
+          "入力・出力のガードレール、規則によるルーティング、モデル仕様に合わせた送信値の調整、予算・回数の制限、再試行と予備経路、ストリーミング会話、LM Studio の読み込み制御、比較計測、監査ログと CSV 出力、自動撮影"
+         ],
+         [
+          "対象外",
+          "複数利用者・権限管理、会話の保存 (会話履歴はアプリ終了で消える)、画像・ファイル入力、ツール呼び出し (function calling)、Claude 以外のクラウド LLM、データベース"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "前提",
+     "blocks": [
+      {
+       "ul": [
+        "Claude の資格情報は環境変数 (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) で与える。アプリは保存しない。",
+        "モデルの制約と料金は ModelCatalog.cs に組み込みで持つ (2026-10 時点の公開仕様に基づくとコメントにある)。",
+        "Claude への実通信はこの PC に鍵が無いため未確認。送る本文・ヘッダー・ストリーミングの読み取りは偽の HTTP 応答でテストしている (README)。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "システム構成",
+   "sections": [
+    {
+     "title": "構成図",
+     "blocks": [
+      {
+       "diagram": "<svg xmlns='http://www.w3.org/2000/svg' width='680' height='330' viewBox='0 0 680 330' font-family='Yu Gothic UI' font-size='12'>\n<rect x='10' y='10' width='660' height='70' rx='6' fill='#eef3fa' stroke='#7a93b8'/><text x='20' y='30' font-weight='bold'>LlmControl.App (WinForms)</text>\n<text x='20' y='52'>MainForm: 状況 / ローカルモデル / チャット / プロファイル / ルール・制限 / 比較・計測 / 監査ログ</text><text x='20' y='70'>AppServices (設定・監査ログ・予算・提供元・パイプラインを共有)</text>\n<rect x='10' y='95' width='660' height='120' rx='6' fill='#eef7f2' stroke='#6f9e86'/><text x='20' y='115' font-weight='bold'>LlmControl.Core (画面に依存しない)</text>\n<g font-size='11'><rect x='20' y='125' width='88' height='34' fill='#fff' stroke='#6f9e86'/><text x='26' y='146'>①Guardrails</text>\n<rect x='113' y='125' width='88' height='34' fill='#fff' stroke='#6f9e86'/><text x='122' y='146'>②Router</text>\n<rect x='206' y='125' width='110' height='34' fill='#fff' stroke='#6f9e86'/><text x='211' y='146'>③ParameterPlanner</text>\n<rect x='321' y='125' width='88' height='34' fill='#fff' stroke='#6f9e86'/><text x='326' y='146'>④BudgetGuard</text>\n<rect x='414' y='125' width='88' height='34' fill='#fff' stroke='#6f9e86'/><text x='418' y='146'>⑤再試行/予備</text>\n<rect x='507' y='125' width='70' height='34' fill='#fff' stroke='#6f9e86'/><text x='512' y='146'>⑥出力検査</text>\n<rect x='582' y='125' width='78' height='34' fill='#fff' stroke='#6f9e86'/><text x='587' y='146'>⑦AuditLog</text>\n<text x='20' y='182'>ControlPipeline が①〜⑦を順に実行 / ModelCatalog (モデル仕様・料金) / ControlSettings / BenchmarkRunner</text>\n<text x='20' y='202'>ILlmProvider: LmStudioProvider / AnthropicProvider / SimulatedProvider、LmStudioControl (lms CLI)</text></g>\n<rect x='10' y='235' width='200' height='80' rx='6' fill='#fbf5ea' stroke='#b89a62'/><text x='20' y='255' font-weight='bold'>LM Studio (ローカル)</text><text x='20' y='275' font-size='11'>OpenAI 互換 API :1234 (SSE)</text><text x='20' y='293' font-size='11'>/api/v0/models、CLI lms</text>\n<rect x='240' y='235' width='200' height='80' rx='6' fill='#fbf5ea' stroke='#b89a62'/><text x='250' y='255' font-weight='bold'>Anthropic API (クラウド)</text><text x='250' y='275' font-size='11'>公式 C# SDK 12.55.0</text><text x='250' y='293' font-size='11'>beta Messages (ストリーミング)</text>\n<rect x='470' y='235' width='200' height='80' rx='6' fill='#f3f4f6' stroke='#8a929c'/><text x='480' y='255' font-weight='bold'>ファイル</text><text x='480' y='275' font-size='11'>%LOCALAPPDATA%\\LlmControlCenter</text><text x='480' y='293' font-size='11'>settings.json / audit.jsonl</text>\n<line x1='110' y1='215' x2='110' y2='235' stroke='#555'/><line x1='340' y1='215' x2='340' y2='235' stroke='#555'/><line x1='570' y1='215' x2='570' y2='235' stroke='#555'/><line x1='340' y1='80' x2='340' y2='95' stroke='#555'/></svg>",
+       "cap": "システム構成",
+       "desc": "画面 (App) は Core の ControlPipeline を呼び、Core が 3 種の提供元とファイルを扱う。Core は画面に依存しないため単体テストできる。"
+      }
+     ]
+    },
+    {
+     "title": "技術スタック",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "区分",
+         "採用",
+         "版"
+        ],
+        "widths": [
+         "35mm",
+         "75mm",
+         ""
+        ],
+        "rows": [
+         [
+          "言語・実行基盤",
+          "C# / .NET",
+          "net10.0 (Core・Tests)、net10.0-windows (App)"
+         ],
+         [
+          "画面",
+          "Windows Forms",
+          ".NET 10 同梱"
+         ],
+         [
+          "Claude SDK",
+          "Anthropic (公式 C# SDK)",
+          "12.55.0"
+         ],
+         [
+          "JSON",
+          "System.Text.Json",
+          ".NET 10 同梱"
+         ],
+         [
+          "テスト",
+          "xUnit / Microsoft.NET.Test.Sdk / coverlet.collector",
+          "2.9.3 / 17.14.1 / 6.0.4"
+         ],
+         [
+          "ソリューション",
+          "LlmControlCenter.slnx",
+          "-"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "動作環境",
+     "blocks": [
+      {
+       "p": "Windows 11、.NET 10 Desktop Runtime。任意で LM Studio と lms CLI (%USERPROFILE%\\.lmstudio\\bin\\lms.exe。無ければ PATH 上の lms)。"
+      }
+     ]
+    },
+    {
+     "title": "フォルダー構成",
+     "blocks": [
+      {
+       "code": "llm-control-center/\n  LlmControlCenter.slnx\n  src/LlmControl.Core/     制御の本体 (画面非依存)\n  src/LlmControl.App/      WinForms 画面 (app.ico)\n  tests/LlmControl.Tests/  xUnit テスト\n  docs/screenshots/        自動撮影の画像と report.txt\n  publish/                 dotnet publish の出力 (.gitignore 対象)"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "機能仕様",
+   "sections": [
+    {
+     "title": "機能一覧",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ID",
+         "機能",
+         "実装"
+        ],
+        "widths": [
+         "16mm",
+         "55mm",
+         ""
+        ],
+        "rows": [
+         [
+          "F-01",
+          "入力検査 (禁止語・上限文字数・ローカル限定語・個人情報の伏字)",
+          "Guardrails.CheckInput / PiiMasker"
+         ],
+         [
+          "F-02",
+          "ルーティング (規則評価・既定・予備・ローカル限定)",
+          "Router.Decide / RestrictToLocal"
+         ],
+         [
+          "F-03",
+          "パラメーター調整",
+          "ParameterPlanner.Plan / ModelCatalog"
+         ],
+         [
+          "F-04",
+          "予算・回数の制限",
+          "BudgetGuard"
+         ],
+         [
+          "F-05",
+          "呼び出し・再試行・予備経路",
+          "ControlPipeline.RunAsync"
+         ],
+         [
+          "F-06",
+          "出力検査",
+          "Guardrails.CheckOutput"
+         ],
+         [
+          "F-07",
+          "監査ログの記録・読込・集計・CSV",
+          "AuditLog"
+         ],
+         [
+          "F-08",
+          "LM Studio の制御 (サーバー・読み込み・見積り・取り外し)",
+          "LmStudioControl"
+         ],
+         [
+          "F-09",
+          "LM Studio での生成 (SSE)",
+          "LmStudioProvider"
+         ],
+         [
+          "F-10",
+          "Claude での生成 (ストリーミング・effort・思考要約・拒否時切替)",
+          "AnthropicProvider"
+         ],
+         [
+          "F-11",
+          "シミュレーター (echo / flaky / slow / pii)",
+          "SimulatedProvider"
+         ],
+         [
+          "F-12",
+          "比較・計測",
+          "BenchmarkRunner"
+         ],
+         [
+          "F-13",
+          "設定の保存・読込",
+          "ControlSettings"
+         ],
+         [
+          "F-14",
+          "自動撮影と確認",
+          "Screenshots (--shots)"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "機能ごとの処理概要",
+     "blocks": [
+      {
+       "h3": "F-01 入力検査"
+      },
+      {
+       "ul": [
+        "入力: 利用者の文、GuardrailPolicy。",
+        "処理: ①文字数 > MaxInputChars なら遮断 ②禁止語 (大文字小文字を区別しない部分一致) を含めば遮断 ③ローカル限定語の有無を判定 ④MaskPiiInInput なら PiiMasker で伏字。",
+        "出力: GuardrailVerdict (Blocked・BlockReason・ForceLocal・伏字後の文・検出一覧)。",
+        "例外: なし (遮断は結果として返す)。"
+       ]
+      },
+      {
+       "h3": "F-02 ルーティング"
+      },
+      {
+       "ul": [
+        "有効な規則を上から評価し、最初に一致し行き先が存在する規則を主経路にする。一致が無ければ既定プロファイル (無ければ先頭)。",
+        "予備経路は FallbackChain のうち存在し主経路と異なるもの。",
+        "手動選択時は規則を使わず、予備経路だけ付ける。",
+        "ローカル限定時: 主経路がクラウドならプロファイル一覧で最初のローカルを主経路にし、予備からクラウドを除く。ローカルが無ければ「ローカル限定の入力だが、ローカルのプロファイルがない」で blocked。"
+       ]
+      },
+      {
+       "h3": "F-03 パラメーター調整"
+      },
+      {
+       "p": "第 7 章で詳述する。調整内容は Adjustment (Dropped / Clamped / Defaulted / Warning、項目、理由) として必ず記録し、画面と制御の記録に出す。"
+      },
+      {
+       "h3": "F-04 予算・回数"
+      },
+      {
+       "p": "直近 1 分の送信時刻を保持し RPM を判定、最悪費用 = 見積り入力トークン × 入力単価 + max_tokens × 出力単価 で 1 回上限・日次上限を判定する。日付が変わると実績を 0 に戻す。起動時に監査ログから本日の実績を読み込む (Seed)。成功時は実費用を加算する。"
+      },
+      {
+       "h3": "F-05 呼び出し"
+      },
+      {
+       "ul": [
+        "候補 (主経路 + 予備) ごとに: 提供元が未登録なら飛ばす → 調整 → 予算 → 試行ループ。",
+        "試行ごとに時間切れ (TimeoutSeconds) を設定してストリームを読む。TransientProviderException・時間切れ・TimeoutException は InitialDelayMs × Multiplier^(n-1) 待って再試行、上限で次の候補へ。",
+        "その他の例外は次の候補へ。利用者の中止は cancelled で終了。応答が途中で切れた場合は一時エラー扱い。"
+       ]
+      },
+      {
+       "h3": "F-06 出力検査"
+      },
+      {
+       "p": "MaskPiiInOutput なら出力を伏字にし件数と種類を警告する。監視語を含めば「出力に監視語「…」が含まれる」を警告する。停止理由 max_tokens / length は打ち切り、refusal は拒否として記録する。"
+      },
+      {
+       "h3": "F-07 監査ログ"
+      },
+      {
+       "p": "結果 (ok / blocked / error / cancelled) にかかわらず 1 件を追記する。入力は伏字後の文 (SentInput) のみ。壊れた行は読み飛ばす。集計は件数・失敗数・トークン・費用・成功分の平均所要・平均 tok/s。"
+      },
+      {
+       "h3": "F-08〜F-11 提供元"
+      },
+      {
+       "p": "第 6 章 (外部インターフェース) で詳述する。"
+      },
+      {
+       "h3": "F-12 比較・計測"
+      },
+      {
+       "p": "入力検査で遮断なら例外。プロファイル × 回数ごとに調整・ローカル限定の判定・予算を通し、ストリームを最後まで読んで初回秒・全体秒・tok/s・トークン・費用・出力検査後の本文を 1 行に記録する。集計はプロファイル別の成功数・平均・費用合計。"
+      },
+      {
+       "h3": "F-13 設定"
+      },
+      {
+       "p": "settings.json が無い・壊れているときは既定値を使う。保存は UTF-8・インデント付き・enum は文字列。DeepClone は JSON 経由の複製。"
+      },
+      {
+       "h3": "F-14 自動撮影"
+      },
+      {
+       "p": "一時データフォルダーで画面を順に操作し、各タブを DrawToBitmap で PNG 化、確認 10 項目を report.txt に OK/NG で書く。例外時は error.txt を書き終了コード 1。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "画面仕様",
+   "sections": [
+    {
+     "title": "画面一覧",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "画面 ID",
+         "タブ",
+         "クラス / ファイル",
+         "役割"
+        ],
+        "widths": [
+         "16mm",
+         "26mm",
+         "52mm",
+         ""
+        ],
+        "rows": [
+         [
+          "G-00",
+          "(メイン)",
+          "MainForm / MainForm.cs",
+          "タブと状態バー。タブ選択時の自動更新"
+         ],
+         [
+          "G-01",
+          "状況",
+          "StatusPage / OtherPages.cs",
+          "接続先の可否・本日の利用"
+         ],
+         [
+          "G-02",
+          "ローカルモデル",
+          "LocalModelsPage / LocalModelsPage.cs",
+          "lms によるサーバー・モデル操作"
+         ],
+         [
+          "G-03",
+          "チャット",
+          "ChatPage / ChatPage.cs",
+          "パイプラインでの会話"
+         ],
+         [
+          "G-04",
+          "プロファイル",
+          "ProfilesPage / ProfilesPage.cs、ProfileEditor.cs",
+          "プロファイル編集 (PropertyGrid) と調整表示"
+         ],
+         [
+          "G-05",
+          "ルール・制限",
+          "PolicyPage / PolicyPage.cs",
+          "規則・ガードレール・予算・再試行の編集と試し判定"
+         ],
+         [
+          "G-06",
+          "比較・計測",
+          "BenchmarkPage / OtherPages.cs",
+          "比較計測"
+         ],
+         [
+          "G-07",
+          "監査ログ",
+          "AuditPage / OtherPages.cs",
+          "一覧・集計・CSV"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "画面イメージと全項目は機能説明書を参照。画面遷移はタブの切り替えのみである。"
+      }
+     ]
+    },
+    {
+     "title": "入力項目の検証規則",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "画面",
+         "項目",
+         "規則"
+        ],
+        "widths": [
+         "28mm",
+         "45mm",
+         ""
+        ],
+        "rows": [
+         [
+          "G-02",
+          "ポート",
+          "1〜65535"
+         ],
+         [
+          "G-02",
+          "コンテキスト長",
+          "512〜1,048,576 (選んだモデルの最大長を上限に再設定)"
+         ],
+         [
+          "G-02",
+          "自動解放 / 同時実行",
+          "0〜86,400 秒 / 0〜16 (0 は指定しない)"
+         ],
+         [
+          "G-02",
+          "見積り・読み込み",
+          "ダウンロード済み一覧で未選択なら「ダウンロード済みモデルの一覧から 1 つ選ぶ」"
+         ],
+         [
+          "G-04",
+          "名前",
+          "空・重複は保存不可 (保存時)。前後の空白は除く"
+         ],
+         [
+          "G-04",
+          "temperature / top_p",
+          "数値として読めなければ未指定 (null)"
+         ],
+         [
+          "G-04",
+          "seed",
+          "整数として読めなければ未指定"
+         ],
+         [
+          "G-05",
+          "規則の行き先・予備経路",
+          "存在するプロファイル名でなければ保存不可"
+         ],
+         [
+          "G-05",
+          "LM Studio の URL",
+          "絶対 URI でなければ保存不可。末尾 / を補う"
+         ],
+         [
+          "G-05",
+          "数値欄",
+          "入力上限 100〜1,000,000、1 日 0〜10,000 $、1 回 0〜1,000 $、毎分 0〜10,000、試行 1〜10、初回待ち 0〜60,000 ms、時間切れ 5〜3,600 秒"
+         ],
+         [
+          "G-06",
+          "回数 / プロファイル",
+          "1〜20 / 1 件以上チェック"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "データ仕様",
+   "sections": [
+    {
+     "title": "データベース",
+     "blocks": [
+      {
+       "p": "データベースは使用しない。永続データは settings.json と audit.jsonl の 2 ファイルである。"
+      }
+     ]
+    },
+    {
+     "title": "settings.json (ControlSettings)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "項目",
+         "型",
+         "既定",
+         "説明"
+        ],
+        "widths": [
+         "38mm",
+         "32mm",
+         "38mm",
+         ""
+        ],
+        "rows": [
+         [
+          "LmStudioBaseUrl",
+          "string",
+          "http://localhost:1234/",
+          "LM Studio の API の基底 URL"
+         ],
+         [
+          "Profiles",
+          "ModelProfile[]",
+          "6 件",
+          "プロファイル"
+         ],
+         [
+          "Rules",
+          "RoutingRule[]",
+          "3 件",
+          "ルーティング規則"
+         ],
+         [
+          "DefaultProfile",
+          "string",
+          "ローカル標準",
+          "どの規則にも当たらないときの行き先"
+         ],
+         [
+          "FallbackChain",
+          "string[]",
+          "Claude 軽量, シミュレーター",
+          "予備経路"
+         ],
+         [
+          "Guardrails",
+          "GuardrailPolicy",
+          "-",
+          "下表"
+         ],
+         [
+          "Budget",
+          "BudgetPolicy",
+          "-",
+          "下表"
+         ],
+         [
+          "Retry",
+          "RetryPolicy",
+          "-",
+          "下表"
+         ]
+        ]
+       }
+      },
+      {
+       "h3": "ModelProfile"
+      },
+      {
+       "table": {
+        "head": [
+         "項目",
+         "型",
+         "説明"
+        ],
+        "widths": [
+         "38mm",
+         "32mm",
+         ""
+        ],
+        "rows": [
+         [
+          "Name",
+          "string",
+          "名前 (行き先)"
+         ],
+         [
+          "ProviderId",
+          "string",
+          "lmstudio / anthropic / sim"
+         ],
+         [
+          "Model",
+          "string",
+          "モデル ID"
+         ],
+         [
+          "System",
+          "string?",
+          "システムプロンプト"
+         ],
+         [
+          "Temperature / TopP",
+          "double?",
+          "サンプリング"
+         ],
+         [
+          "MaxTokens",
+          "int",
+          "出力上限 (既定 1024)"
+         ],
+         [
+          "Seed",
+          "int?",
+          "シード"
+         ],
+         [
+          "Effort",
+          "string?",
+          "low〜max"
+         ],
+         [
+          "ShowThinking",
+          "bool",
+          "思考の要約表示"
+         ],
+         [
+          "StopSequences",
+          "string[]",
+          "停止語"
+         ]
+        ]
+       }
+      },
+      {
+       "h3": "RoutingRule / GuardrailPolicy / BudgetPolicy / RetryPolicy"
+      },
+      {
+       "table": {
+        "head": [
+         "クラス.項目",
+         "型",
+         "既定",
+         "説明"
+        ],
+        "widths": [
+         "50mm",
+         "22mm",
+         "28mm",
+         ""
+        ],
+        "rows": [
+         [
+          "RoutingRule.Enabled",
+          "bool",
+          "true",
+          "有効"
+         ],
+         [
+          "RoutingRule.Name",
+          "string",
+          "",
+          "規則名"
+         ],
+         [
+          "RoutingRule.Condition",
+          "enum",
+          "-",
+          "Always / ContainsAny / LongerThan / ShorterThan"
+         ],
+         [
+          "RoutingRule.Value",
+          "string",
+          "",
+          "語 (カンマ区切り) または文字数"
+         ],
+         [
+          "RoutingRule.TargetProfile",
+          "string",
+          "",
+          "行き先"
+         ],
+         [
+          "GuardrailPolicy.MaskPiiInInput",
+          "bool",
+          "true",
+          "入力の伏字"
+         ],
+         [
+          "GuardrailPolicy.MaskPiiInOutput",
+          "bool",
+          "true",
+          "出力の伏字"
+         ],
+         [
+          "GuardrailPolicy.MaxInputChars",
+          "int",
+          "20000",
+          "入力上限"
+         ],
+         [
+          "GuardrailPolicy.BlockedTerms",
+          "string[]",
+          "社外秘パスワード",
+          "禁止語"
+         ],
+         [
+          "GuardrailPolicy.LocalOnlyTerms",
+          "string[]",
+          "機密, 社外秘, 個人情報",
+          "ローカル限定語"
+         ],
+         [
+          "GuardrailPolicy.OutputWatchTerms",
+          "string[]",
+          "なし",
+          "監視語"
+         ],
+         [
+          "BudgetPolicy.DailyLimitUsd",
+          "decimal",
+          "5",
+          "日次上限 (0 = 無制限)"
+         ],
+         [
+          "BudgetPolicy.PerRequestLimitUsd",
+          "decimal",
+          "0.5",
+          "1 回上限"
+         ],
+         [
+          "BudgetPolicy.RequestsPerMinute",
+          "int",
+          "20",
+          "毎分回数"
+         ],
+         [
+          "RetryPolicy.MaxAttempts",
+          "int",
+          "3",
+          "試行回数"
+         ],
+         [
+          "RetryPolicy.InitialDelayMs",
+          "int",
+          "500",
+          "初回待ち"
+         ],
+         [
+          "RetryPolicy.Multiplier",
+          "double",
+          "2.0",
+          "倍率"
+         ],
+         [
+          "RetryPolicy.TimeoutSeconds",
+          "int",
+          "180",
+          "時間切れ"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "audit.jsonl (AuditEntry)",
+     "blocks": [
+      {
+       "p": "1 行 1 件の JSON (UTF-8、null の項目は出力しない)。"
+      },
+      {
+       "table": {
+        "head": [
+         "項目",
+         "型",
+         "説明"
+        ],
+        "widths": [
+         "35mm",
+         "25mm",
+         ""
+        ],
+        "rows": [
+         [
+          "Time",
+          "DateTime",
+          "記録時刻 (ローカル時刻)"
+         ],
+         [
+          "Outcome",
+          "string",
+          "ok / blocked / error / cancelled"
+         ],
+         [
+          "Profile / Provider / Model",
+          "string",
+          "使ったプロファイル・提供元・モデル (応答のモデル名を優先)"
+         ],
+         [
+          "RouteReason",
+          "string",
+          "経路の理由"
+         ],
+         [
+          "Input",
+          "string",
+          "送った入力 (伏字後。元の個人情報は記録しない)"
+         ],
+         [
+          "Output",
+          "string",
+          "出力 (出力検査後)"
+         ],
+         [
+          "InputTokens / OutputTokens",
+          "long",
+          "トークン数"
+         ],
+         [
+          "CostUsd",
+          "decimal",
+          "費用"
+         ],
+         [
+          "TotalMs / TtftMs",
+          "double",
+          "全体・初回トークンまでの ms"
+         ],
+         [
+          "TokensPerSecond",
+          "double?",
+          "tok/s"
+         ],
+         [
+          "Attempts",
+          "int",
+          "呼び出し回数"
+         ],
+         [
+          "StopReason",
+          "string",
+          "停止理由"
+         ],
+         [
+          "Notes",
+          "string[]",
+          "制御の記録"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "保存先",
+     "blocks": [
+      {
+       "p": "%LOCALAPPDATA%\\LlmControlCenter (環境変数 LLMCONTROL_DATA で変更)。--shots 時は %TEMP%\\LlmControlCenter-shots-yyyyMMddHHmmss。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "外部インターフェース",
+   "sections": [
+    {
+     "title": "LM Studio (OpenAI 互換 API)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "メソッド",
+         "パス",
+         "用途"
+        ],
+        "widths": [
+         "20mm",
+         "45mm",
+         ""
+        ],
+        "rows": [
+         [
+          "GET",
+          "api/v0/models",
+          "接続確認とモデル一覧 (embeddings は除外)。id・state・max_context_length・arch・quantization・type"
+         ],
+         [
+          "POST",
+          "v1/chat/completions",
+          "生成。stream=true、stream_options.include_usage=true。model・messages (system を先頭)・max_tokens・temperature・top_p・seed・stop"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "応答は SSE の data: 行を読み、choices[].delta.content を本文、delta.reasoning_content を思考、usage からトークン、finish_reason を停止理由とする。[DONE] で終了。5xx と接続失敗は一時エラー、その他の HTTP エラーは通常エラー。tok/s = (出力トークン − 1) ÷ (全体 − 初回) 秒。"
+      }
+     ]
+    },
+    {
+     "title": "LM Studio CLI (lms)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "コマンド",
+         "時間切れ",
+         "用途"
+        ],
+        "widths": [
+         "75mm",
+         "18mm",
+         ""
+        ],
+        "rows": [
+         [
+          "lms server status --json",
+          "30 秒",
+          "running・port"
+         ],
+         [
+          "lms server start --port n",
+          "60 秒",
+          "サーバー起動"
+         ],
+         [
+          "lms server stop",
+          "60 秒",
+          "停止"
+         ],
+         [
+          "lms ls --json",
+          "30 秒",
+          "ダウンロード済み (modelKey・displayName・type・paramsString・quantization.name・sizeBytes・maxContextLength・vision・trainedForToolUse)"
+         ],
+         [
+          "lms ps --json",
+          "30 秒",
+          "読み込み済み (identifier・modelKey・contextLength・status・parallel・sizeBytes・ttlMs)"
+         ],
+         [
+          "lms load <key> -y [--context-length n] [--gpu x] [--ttl s] [--parallel n] [--identifier id]",
+          "10 分",
+          "読み込み"
+         ],
+         [
+          "lms load <key> -y [--context-length n] [--gpu x] --estimate-only",
+          "60 秒",
+          "必要メモリ見積り (Estimated GPU / Total Memory を GiB で読む)"
+         ],
+         [
+          "lms unload <id> / lms unload --all",
+          "60 秒",
+          "取り外し"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "環境変数 NO_COLOR=1 で実行し、ANSI 制御文字と進捗行を除いて表示する。終了コード 0 以外は例外。"
+      }
+     ]
+    },
+    {
+     "title": "Anthropic API (Claude)",
+     "blocks": [
+      {
+       "ul": [
+        "公式 C# SDK の Beta.Messages.CreateStreaming を使う。認証は SDK 既定 (環境変数)。",
+        "送る項目: model・max_tokens・messages・system・temperature/top_p (旧世代のみ。新しいモデルでは調整で外れる)・stop_sequences・output_config.effort・thinking (adaptive、display=summarized)・fallbacks=default と beta ヘッダー server-side-fallback-2026-07-01 (拒否時切替対応モデルのみ)。",
+        "受信: message_start (モデル名・入力トークン + キャッシュ読取/作成)、content_block_start の fallback ブロック (切替元→先)、text / thinking の delta、message_delta (停止理由・出力トークン)。",
+        "429・5xx・接続失敗は一時エラー (再試行対象)。鍵が無い状態で既定クライアントなら呼ばずにエラー。",
+        "モデル一覧: 鍵ありなら Models API、無ければ既知の 8 モデルを表示する。"
+       ]
+      },
+      {
+       "note": "拒否時のサーバー側切替が起きたときの fallback ブロックの読み取りは実応答で未確認 (README)。"
+      }
+     ]
+    },
+    {
+     "title": "シミュレーター",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "モデル",
+         "動作"
+        ],
+        "widths": [
+         "30mm",
+         ""
+        ],
+        "rows": [
+         [
+          "sim-echo",
+          "「[モデル] 受け取った内容: 入力 (temperature=…) / system: …」を 4 文字ずつ返す"
+         ],
+         [
+          "sim-flaky",
+          "最初の 2 回 (FlakyFailures) は一時エラー"
+         ],
+         [
+          "sim-slow",
+          "1 塊ごとに 40 ms 以上待つ"
+         ],
+         [
+          "sim-pii",
+          "メールと電話番号を含む固定文を返す (出力検査の確認用)"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "停止語で切り、max_tokens × 2 文字で打ち切る (停止理由 max_tokens)。料金 0。"
+      }
+     ]
+    },
+    {
+     "title": "コマンドライン引数",
+     "blocks": [
+      {
+       "p": "--shots <フォルダー> [--live]。詳細は機能説明書を参照。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "処理仕様",
+   "sections": [
+    {
+     "title": "パラメーター調整の規則",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "条件",
+         "扱い"
+        ],
+        "widths": [
+         "70mm",
+         ""
+        ],
+        "rows": [
+         [
+          "サンプリング非対応モデルに temperature / top_p",
+          "送らない (送ると 400)"
+         ],
+         [
+          "サンプリング対応で temperature が 0〜2 外 / top_p が 0 以下か 1 超",
+          "範囲に収める (top_p は 0.01〜1)"
+         ],
+         [
+          "seed 非対応",
+          "送らない"
+         ],
+         [
+          "effort 非対応で effort / 思考表示",
+          "送らない"
+         ],
+         [
+          "effort 対応で未指定",
+          "既定値で動く旨を記録"
+         ],
+         [
+          "effort が段階に無い値",
+          "送らない (既定値で動く)"
+         ],
+         [
+          "拒否時切替非対応",
+          "黙って外す"
+         ],
+         [
+          "max_tokens < 1 / 上限超",
+          "1 にする / モデルの出力上限に収める"
+         ],
+         [
+          "anthropic 以外で停止語 5 個以上",
+          "先頭 4 個に絞る"
+         ],
+         [
+          "見積り入力 + max_tokens > コンテキスト",
+          "max_tokens を残り (最低 1) に下げて注意を記録。LM Studio は読み込み済みのコンテキスト長を使う"
+         ],
+         [
+          "最初の発言が user でない",
+          "注意を記録"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "モデル仕様 (ModelCatalog)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "パターン (前方一致)",
+         "サンプリング",
+         "effort 既定",
+         "出力上限 / 文脈",
+         "入力 / 出力 $ (100万tok)"
+        ],
+        "widths": [
+         "38mm",
+         "20mm",
+         "20mm",
+         "40mm",
+         ""
+        ],
+        "rows": [
+         [
+          "claude-fable-5-1",
+          "不可",
+          "high",
+          "128,000 / 1,000,000",
+          "10 / 50"
+         ],
+         [
+          "claude-opus-5-5",
+          "不可",
+          "medium",
+          "128,000 / 1,000,000",
+          "4 / 20"
+         ],
+         [
+          "claude-opus-5",
+          "不可",
+          "high",
+          "128,000 / 1,000,000",
+          "5 / 25"
+         ],
+         [
+          "claude-sonnet-5-5",
+          "不可",
+          "high",
+          "128,000 / 1,000,000",
+          "2 / 10"
+         ],
+         [
+          "claude-sonnet-5",
+          "不可",
+          "high",
+          "128,000 / 1,000,000",
+          "2 / 10"
+         ],
+         [
+          "claude-haiku-5-5",
+          "不可",
+          "medium",
+          "128,000 / 1,000,000",
+          "0.10 / 0.50"
+         ],
+         [
+          "claude-opus-4-8",
+          "不可",
+          "high",
+          "128,000 / 1,000,000",
+          "5 / 25"
+         ],
+         [
+          "claude-sonnet-4-6",
+          "可",
+          "high (max まで 4 段)",
+          "128,000 / 1,000,000",
+          "3 / 15"
+         ],
+         [
+          "claude-haiku-4-5",
+          "可",
+          "なし",
+          "64,000 / 200,000",
+          "1 / 5"
+         ],
+         [
+          "sim-",
+          "可 (seed 可)",
+          "なし",
+          "8,192 / 32,768",
+          "0 / 0"
+         ],
+         [
+          "* (その他 = LM Studio)",
+          "可 (seed 可)",
+          "なし",
+          "32,768 / 131,072",
+          "0 / 0"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "長いパターンを優先して照合する。拒否時切替は fable-5-1・opus-5-5・opus-5・sonnet-5-5 が対応。思考常時オンは fable-5-1・opus-5-5。"
+      }
+     ]
+    },
+    {
+     "title": "計算式",
+     "blocks": [
+      {
+       "ul": [
+        "トークン見積り = ceil(ASCII 文字数 ÷ 4 + その他の文字数 × 1.1)。要求全体は system + 各発言 (+4) の合計。",
+        "費用 = (入力トークン × 入力単価 + 出力トークン × 出力単価) ÷ 1,000,000。",
+        "最悪費用 = 見積り入力 × 入力単価 + max_tokens × 出力単価 (÷ 1,000,000)。",
+        "再試行の待ち = InitialDelayMs × Multiplier^(試行回数 − 1)。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "個人情報の判定",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "種類",
+         "判定",
+         "置換"
+        ],
+        "widths": [
+         "28mm",
+         "",
+         "30mm"
+        ],
+        "rows": [
+         [
+          "API キー",
+          "sk-ant-… / sk-(20 字以上) / AKIA + 16 字 / ghp_ + 30 字以上",
+          "[APIキー]"
+         ],
+         [
+          "メール",
+          "一般的なメール形式",
+          "[メール]"
+         ],
+         [
+          "マイナンバー",
+          "4-4-4 桁 (区切り任意) で、総務省令の算式のチェックデジットが合うもの",
+          "[マイナンバー]"
+         ],
+         [
+          "カード番号",
+          "13〜19 桁 (空白・ハイフン区切り可) で Luhn が通るもの",
+          "[カード番号]"
+         ],
+         [
+          "電話番号",
+          "0 始まりで数字 10 または 11 桁",
+          "[電話番号]"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "判定順は API キー → メール → マイナンバー → カード番号 → 電話番号。"
+      }
+     ]
+    },
+    {
+     "title": "結果の状態",
+     "blocks": [
+      {
+       "p": "1 回の問い合わせは ok / blocked / error / cancelled のいずれかで終わり、必ず監査ログに 1 件記録される。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "非機能",
+   "sections": [
+    {
+     "title": "非機能要件",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "観点",
+         "内容"
+        ],
+        "widths": [
+         "30mm",
+         ""
+        ],
+        "rows": [
+         [
+          "性能",
+          "パイプラインは別スレッド (Task.Run) で実行し、画面は SynchronizationContext 経由で逐次更新する。LM Studio の実測は約 1〜1.5 tok/s・1 回 8〜15 秒 (この PC、report.txt)"
+         ],
+         [
+          "セキュリティ",
+          "API キーはファイルに保存しない (環境変数のみ)。監査ログ・会話履歴に送るのは伏字後の文。認証・権限の仕組みは無い (個人利用)"
+         ],
+         [
+          "入力検証",
+          "第 4 章の検証規則。設定ファイルが壊れていれば既定値で起動"
+         ],
+         [
+          "ログ",
+          "監査ログ (JSONL)。lms の出力は画面に表示するだけでファイルには残さない"
+         ],
+         [
+          "エラー処理",
+          "一時エラーは再試行、その他は次の候補へ。画面の例外は「例外」段階として記録欄に出す"
+         ],
+         [
+          "可用性",
+          "提供元のいずれかが使えなくても、予備経路とシミュレーターで動作を続けられる"
+         ],
+         [
+          "スレッド安全",
+          "AuditLog と BudgetGuard は lock で排他する"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "設定",
+   "sections": [
+    {
+     "title": "設定項目",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "種類",
+         "名前",
+         "既定",
+         "説明"
+        ],
+        "widths": [
+         "22mm",
+         "45mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "環境変数",
+          "ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN",
+          "(未設定)",
+          "Claude の資格情報。値は本書に記載しない"
+         ],
+         [
+          "環境変数",
+          "LLMCONTROL_DATA",
+          "%LOCALAPPDATA%\\LlmControlCenter",
+          "データフォルダー"
+         ],
+         [
+          "ファイル",
+          "settings.json",
+          "既定値 (第 5 章)",
+          "画面の「保存して適用」で書き込む"
+         ],
+         [
+          "固定",
+          "lms の場所",
+          "%USERPROFILE%\\.lmstudio\\bin\\lms.exe",
+          "無ければ PATH の lms"
+         ]
+        ]
+       }
+      },
+      {
+       "note": "接続文字列・秘密情報を含む設定ファイルは無い。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "ビルド・配置・運用",
+   "sections": [
+    {
+     "title": "手順",
+     "blocks": [
+      {
+       "code": "# 実行\ndotnet run --project src/LlmControl.App\n# テスト\ndotnet test tests/LlmControl.Tests\n# 発行 (ショートカットの参照先)\ndotnet publish src/LlmControl.App -c Release -o publish\n# 自動撮影\ndotnet run --project src/LlmControl.App -- --shots docs/screenshots --live"
+      },
+      {
+       "ul": [
+        "インストーラーは無い。デスクトップのショートカット「LLM コントロールセンター.lnk」が publish\\LlmControl.App.exe を指す (ユーザーの記録)。改修後は publish をやり直す必要がある。",
+        "バックアップ対象は settings.json と audit.jsonl。",
+        "LM Studio を使い終えたら「すべて外す」と「サーバー停止」でメモリを解放する。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "テスト",
+   "sections": [
+    {
+     "title": "テストの構成",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "件数",
+         "内容"
+        ],
+        "widths": [
+         "38mm",
+         "14mm",
+         ""
+        ],
+        "rows": [
+         [
+          "GuardrailTests.cs",
+          "19",
+          "個人情報の判定 (Luhn・マイナンバーのチェックデジット・API キー)、禁止語・ローカル限定・出力検査、ルーティング、予算"
+         ],
+         [
+          "PipelineTests.cs",
+          "18",
+          "再試行・予備経路・ローカル限定・中止・監査ログに原文を残さない・設定の保存・比較計測"
+         ],
+         [
+          "PlannerTests.cs",
+          "14 (Theory 6 件を含め 19)",
+          "モデル仕様に合わせた送信値の調整"
+         ],
+         [
+          "ProviderTests.cs",
+          "13",
+          "lms の CLI 出力と SSE の解析 (実機の出力)、Claude SDK が送る本文とヘッダー (偽の HTTP)"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "合計 69 件 (xUnit)。2026-10-25 に dotnet test を実行し、69 件すべて合格した。偽物の提供元・プロセス実行は Fakes.cs にある。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "制約事項・既知の課題",
+   "sections": [
+    {
+     "title": "制約",
+     "blocks": [
+      {
+       "ul": [
+        "Claude への実通信と、拒否時のサーバー側切替の応答読み取りは未確認 (API キーが無い)。",
+        "会話履歴は画面のメモリ上だけで保存しない。",
+        "モデルの料金・制約は ModelCatalog に固定で持つため、仕様変更時はコード修正が必要。",
+        "トークン見積りは概算であり、予算判定の最悪費用も概算に基づく。",
+        "監査ログは追記のみで、ローテーションや削除の機能は無い。",
+        "状況タブの本日の集計で、遮断された記録は提供元・モデルが空の「:」行として表示される。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "ソースファイル一覧",
+   "appendix": true,
+   "sections": [
+    {
+     "title": "ファイルごとの役割",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "行数",
+         "役割"
+        ],
+        "widths": [
+         "58mm",
+         "14mm",
+         ""
+        ],
+        "rows": [
+         [
+          "App/Program.cs",
+          "30",
+          "起動・--shots 処理"
+         ],
+         [
+          "App/MainForm.cs",
+          "48",
+          "メインウィンドウ・タブ・状態バー"
+         ],
+         [
+          "App/AppServices.cs",
+          "73",
+          "画面間で共有する部品の生成と設定の適用"
+         ],
+         [
+          "App/ChatPage.cs",
+          "194",
+          "チャット"
+         ],
+         [
+          "App/LocalModelsPage.cs",
+          "153",
+          "ローカルモデル"
+         ],
+         [
+          "App/ProfilesPage.cs",
+          "160",
+          "プロファイル"
+         ],
+         [
+          "App/ProfileEditor.cs",
+          "58",
+          "PropertyGrid 用の日本語ラッパーと選択肢"
+         ],
+         [
+          "App/PolicyPage.cs",
+          "236",
+          "ルール・制限と試し判定"
+         ],
+         [
+          "App/OtherPages.cs",
+          "258",
+          "状況・比較計測・監査ログ"
+         ],
+         [
+          "App/Screenshots.cs",
+          "108",
+          "自動撮影と確認"
+         ],
+         [
+          "App/Ui.cs",
+          "81",
+          "画面部品の小道具・フォント・色"
+         ],
+         [
+          "Core/ControlPipeline.cs",
+          "237",
+          "①〜⑦の流れ"
+         ],
+         [
+          "Core/Guardrails.cs",
+          "152",
+          "入出力検査と個人情報の伏字"
+         ],
+         [
+          "Core/Routing.cs",
+          "107",
+          "プロファイル・規則・経路決定"
+         ],
+         [
+          "Core/ParameterPlanner.cs",
+          "116",
+          "送信値の調整"
+         ],
+         [
+          "Core/ModelCatalog.cs",
+          "85",
+          "モデルごとの制約と料金・トークン見積り"
+         ],
+         [
+          "Core/Budget.cs",
+          "70",
+          "費用と回数の歯止め"
+         ],
+         [
+          "Core/LmStudio.cs",
+          "308",
+          "lms の操作と OpenAI 互換 API での生成"
+         ],
+         [
+          "Core/AnthropicProvider.cs",
+          "154",
+          "Claude (公式 SDK)"
+         ],
+         [
+          "Core/SimulatedProvider.cs",
+          "72",
+          "検証用モデル"
+         ],
+         [
+          "Core/AuditLog.cs",
+          "93",
+          "監査ログ"
+         ],
+         [
+          "Core/Settings.cs",
+          "77",
+          "設定の既定値と保存"
+         ],
+         [
+          "Core/Benchmark.cs",
+          "81",
+          "比較計測"
+         ],
+         [
+          "Core/Models.cs",
+          "80",
+          "要求・結果・イベント・提供元のインターフェース"
+         ],
+         [
+          "Tests/*.cs",
+          "910",
+          "テスト 5 ファイル (Fakes を含む)"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
